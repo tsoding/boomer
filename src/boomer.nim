@@ -436,7 +436,13 @@ proc main() =
 
   var
     quitting = false
-    camera = Camera(scale: 1.0)
+    camera = Camera(
+        scale: 1.0,
+        position: vec2(
+          (winW.float32 - screenshot.image.width.float32) * 0.5,
+          (winH.float32 - screenshot.image.height.float32) * 0.5
+        )
+    )
     mouse: Mouse =
       block:
         let pos = getCursorPosition(display)
