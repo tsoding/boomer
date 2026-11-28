@@ -180,6 +180,7 @@ proc main() =
   var configFile = boomerDir / "config"
   var windowed = false
   var delaySec = 0.0
+  var cliCrop = none(Crop)
 
   # TODO(#95): Make boomer optionally wait for some kind of event (for example, key press)
   block:
@@ -192,6 +193,7 @@ proc main() =
   -h, --help                    show this help and exit
       --new-config [filepath]   generate a new default config at [filepath]
   -c, --config <filepath>       use config at <filepath>
+      --crop <WxH+X+Y>          crop capture region (e.g. 3840x2160+0+0)
   -V, --version                 show the current version and exit
   -w, --windowed                windowed mode instead of fullscreen"""
     var i = 1
@@ -252,6 +254,9 @@ proc main() =
       of "-c", "--config":
         asParam(configParam):
           configFile = configParam
+      of "--crop":
+        asParam(cropParam):
+          cliCrop = some(parseCrop(cropParam))
       else:
         echo "Unknown flag `$#`" % [arg]
         usageQuit()
@@ -263,6 +268,9 @@ proc main() =
     config = loadConfig(configFile)
   else:
     stderr.writeLine configFile & " doesn't exist. Using default values. "
+
+  if cliCrop.isSome:
+    config.crop = cliCrop.get()
 
   echo "Using config: ", config
 
@@ -322,9 +330,15 @@ proc main() =
     display,
     DefaultRootWindow(display),
     addr attributes)
+
+  let winX = if config.crop.w > 0: config.crop.x else: 0.cint
+  let winY = if config.crop.h > 0: config.crop.y else: 0.cint
+  let winW = if config.crop.w > 0: config.crop.w else: attributes.width.cuint
+  let winH = if config.crop.h > 0: config.crop.h else: attributes.height.cuint
+
   var win = XCreateWindow(
     display, DefaultRootWindow(display),
-    0, 0, attributes.width.cuint, attributes.height.cuint, 0,
+    winX, winY, winW, winH, 0,
     vi.depth, InputOutput, vi.visual,
     CWColormap or CWEventMask or CWOverrideRedirect or CWSaveUnder, addr swa)
 
@@ -351,7 +365,7 @@ proc main() =
 
   var shaderProgram = newShaderProgram(vertexShader, fragmentShader)
 
-  var screenshot = newScreenshot(display, trackingWindow)
+  var screenshot = newScreenshot(display, trackingWindow, config.crop)
   defer: screenshot.destroy(display)
 
   let w = screenshot.image.width.float32
@@ -415,7 +429,7 @@ proc main() =
 
   glEnable(GL_TEXTURE_2D)
 
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST)
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR)
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST)
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER)
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER)
@@ -501,6 +515,8 @@ proc main() =
         of XK_r:
           if configFile.len > 0 and fileExists(configFile):
             config = loadConfig(configFile)
+            if cliCrop.isSome:
+              config.crop = cliCrop.get()
 
           when defined(developer):
             if (xev.xkey.state and ControlMask) > 0.uint32:

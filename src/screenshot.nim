@@ -1,4 +1,5 @@
 import x11/xlib, x11/x, x11/xutil
+import config
 
 when defined(mitshm):
   import x11/xshm
@@ -33,12 +34,24 @@ when defined(mitshm):
 
 type Screenshot* = object
   image*: PXImage
+  crop*: Crop
   when defined(mitshm):
     shminfo*: PXShmSegmentInfo
 
-proc newScreenshot*(display: PDisplay, window: Window): Screenshot =
+proc resolveBounds(attributes: XWindowAttributes, crop: Crop): tuple[x, y: cint, w, h: cuint] =
+  let x = if crop.w > 0: min(crop.x, max(0.cint, attributes.width - 1)) else: 0.cint
+  let y = if crop.h > 0: min(crop.y, max(0.cint, attributes.height - 1)) else: 0.cint
+  let maxW = max(1, attributes.width - x).cuint
+  let maxH = max(1, attributes.height - y).cuint
+  let w = if crop.w > 0: min(crop.w, maxW) else: attributes.width.cuint
+  let h = if crop.h > 0: min(crop.h, maxH) else: attributes.height.cuint
+  result = (x, y, w, h)
+
+proc newScreenshot*(display: PDisplay, window: Window, crop: Crop = defaultConfig.crop): Screenshot =
+  result.crop = crop
   var attributes: XWindowAttributes
   discard XGetWindowAttributes(display, window, addr attributes)
+  let bounds = resolveBounds(attributes, crop)
 
   when defined(mitshm):
     result.shminfo = cast[PXShmSegmentInfo](
@@ -51,8 +64,8 @@ proc newScreenshot*(display: PDisplay, window: Window): Screenshot =
       ZPixmap,
       nil,
       result.shminfo,
-      attributes.width.cuint,
-      attributes.height.cuint)
+      bounds.w,
+      bounds.h)
 
     result.shminfo.shmid = syscall(
       SHMGET,
@@ -69,13 +82,13 @@ proc newScreenshot*(display: PDisplay, window: Window): Screenshot =
 
     discard XShmAttach(display, result.shminfo)
     discard XShmGetImage(
-      display, window, result.image, 0.cint, 0.cint, AllPlanes)
+      display, window, result.image, bounds.x, bounds.y, AllPlanes)
   else:
     result.image = XGetImage(
       display, window,
-      0, 0,
-      attributes.width.cuint,
-      attributes.height.cuint,
+      bounds.x, bounds.y,
+      bounds.w,
+      bounds.h,
       AllPlanes,
       ZPixmap)
 
@@ -94,20 +107,22 @@ proc destroy*(screenshot: Screenshot, display: PDisplay) =
 proc refresh*(screenshot: var Screenshot, display: PDisplay, window: Window) =
   var attributes: XWindowAttributes
   discard XGetWindowAttributes(display, window, addr attributes)
+  let bounds = resolveBounds(attributes, screenshot.crop)
 
   when defined(mitshm):
     if XShmGetImage(display,
                     window, screenshot.image,
-                    0.cint, 0.cint,
+                    bounds.x, bounds.y,
                     AllPlanes) == 0 or
-       attributes.width != screenshot.image.width or
-       attributes.height != screenshot.image.height:
+       bounds.w.cint != screenshot.image.width or
+       bounds.h.cint != screenshot.image.height:
+      let savedCrop = screenshot.crop
       screenshot.destroy(display)
-      screenshot = newScreenshot(display, window)
+      screenshot = newScreenshot(display, window, savedCrop)
   else:
     let refreshedImage = XGetSubImage(
       display, window,
-      0, 0,
+      bounds.x, bounds.y,
       screenshot.image.width.cuint,
       screenshot.image.height.cuint,
       AllPlanes,
@@ -115,13 +130,13 @@ proc refresh*(screenshot: var Screenshot, display: PDisplay, window: Window) =
       screenshot.image,
       0, 0)
     if refreshedImage == nil or
-       refreshedImage.width != attributes.width or
-       refreshedImage.height != attributes.height:
+       refreshedImage.width != bounds.w.cint or
+       refreshedImage.height != bounds.h.cint:
       let newImage = XGetImage(
         display, window,
-        0, 0,
-        attributes.width.cuint,
-        attributes.height.cuint,
+        bounds.x, bounds.y,
+        bounds.w,
+        bounds.h,
         AllPlanes,
         ZPixmap)
 
